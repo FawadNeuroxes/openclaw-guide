@@ -677,6 +677,7 @@
     <ol>
       <li><a href="#mode1">Local Setup — Native Installation on Your Machine</a></li>
       <li><a href="#mode2">Sandbox Mode — Cloud Container / Docker Isolation</a></li>
+      <li><a href="#macos-docker-sandbox">macOS · Docker sandbox — build from source (step-by-step)</a></li>
       <li><a href="#mode3">Virtual Machine — Isolated VM Environment</a></li>
       <li><a href="#mode4">Cloud VPS — Remote Server Deployment</a></li>
       <li><a href="#compare">Security Comparison &amp; Recommendations</a></li>
@@ -881,6 +882,155 @@ openclaw security audit --fix</code></pre>
         <li><span class="check-yes">✓</span> Rotate credentials frequently</li>
         <li><span class="check-no">✕</span> Never store sensitive files inside the sandbox</li>
       </ul>
+    </div>
+
+    <h3 id="macos-docker-sandbox">macOS — Docker sandbox (build from source)</h3>
+    <p>This path is for developers who want a <strong>repeatable Docker image</strong> on macOS using the official <a href="https://github.com/openclaw/openclaw" style="color:var(--accent3);">openclaw/openclaw</a> monorepo. It avoids treating OpenClaw like a generic Python <code>main.py</code> project (the repo is Node.js + <code>pnpm</code>), and it documents the real issues people hit on Docker Desktop (daemon off, HTTP/2 clone failures, Node 22 requirement, DNS, CLI entrypoint, and persistent config volumes).</p>
+
+    <div class="platforms">
+      <span class="platform-pill mac">macOS · Docker Desktop</span>
+      <span class="platform-pill">Apple Silicon or Intel</span>
+    </div>
+
+    <div class="alert info">
+      <span class="alert-icon">👉</span>
+      <span class="alert-text"><strong>Fast path:</strong> If you only need a container without building, use <code>docker run -it openclaw/openclaw</code> (see above). The steps below are for <strong>building your own image from a local clone</strong>, which is more reliable than cloning a large monorepo during <code>docker build</code> on macOS.</span>
+    </div>
+
+    <h4>Prerequisites</h4>
+    <ul class="checklist" style="margin-bottom:20px;">
+      <li><span class="check-yes">✓</span> <strong>Docker Desktop for Mac</strong> installed from <a href="https://www.docker.com/products/docker-desktop/" style="color:var(--accent3);">docker.com/products/docker-desktop</a> (pick Apple Silicon or Intel).</li>
+      <li><span class="check-yes">✓</span> Docker Desktop <strong>running</strong> before any <code>docker</code> command (<code>docker --version</code> and <code>docker info</code> should succeed).</li>
+    </ul>
+
+    <div class="alert warn">
+      <span class="alert-icon">⚠</span>
+      <span class="alert-text"><strong>Docker daemon not running:</strong> If you see <code>failed to connect to the docker API</code> or <code>docker.sock: no such file or directory</code>, start Docker Desktop (Spotlight → Docker, or <code>open -a Docker</code>) and wait until the menu bar shows the engine is ready, then retry.</span>
+    </div>
+
+    <h4>Step-by-step</h4>
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <div class="step-title">Clone the repo on the Mac (outside Docker)</div>
+          <p>Cloning once on the host avoids flaky <code>git clone</code> inside the build (large monorepo + Docker Desktop networking + HTTP/2 can produce <code>RPC failed</code> / <code>early EOF</code>).</p>
+          <pre><code>git clone https://github.com/openclaw/openclaw.git
+cd openclaw</code></pre>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <div class="step-title">Add a <code>Dockerfile</code> at the repo root (or use the repo’s sandbox Dockerfile)</div>
+          <p>The upstream tree includes <code>Dockerfile.sandbox</code> and related files. For a minimal custom image that matches the troubleshooting path below, use <strong>Node 22+</strong> (the project requires Node <code>&gt;=22.14</code> — Node 20 will fail at runtime).</p>
+          <div class="code-label">Dockerfile (minimal, local COPY)</div>
+          <pre><code>FROM node:22-bookworm-slim
+
+RUN useradd -m sandboxuser
+WORKDIR /app
+
+RUN apt-get update &amp;&amp; apt-get install -y curl git &amp;&amp; rm -rf /var/lib/apt/lists/*
+
+COPY . .
+
+RUN npm install -g pnpm@10.32.1
+RUN pnpm install
+
+RUN chown -R sandboxuser:sandboxuser /app
+USER sandboxuser
+
+EXPOSE 18789
+
+CMD ["pnpm", "start"]</code></pre>
+          <p>Alternatively, try the maintained sandbox recipe first:</p>
+          <pre><code>docker build -f Dockerfile.sandbox -t openclaw-sandbox .</code></pre>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <div class="step-title">Add a <code>.dockerignore</code> (keeps the build context small)</div>
+          <pre><code>.git
+node_modules
+dist
+build
+.next
+.cache
+.DS_Store</code></pre>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <div class="step-title">Build the image</div>
+          <pre><code>docker build -t openclaw-sandbox .</code></pre>
+          <p>If <code>pnpm install</code> fails with a frozen lockfile error, rebuild with <code>RUN pnpm install --no-frozen-lockfile</code> in the Dockerfile (only when you understand the lockfile drift implications).</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">5</div>
+        <div class="step-body">
+          <div class="step-title">Run the CLI through <code>pnpm start -- …</code></div>
+          <p>Inside a source-based image there is no global <code>openclaw</code> binary on <code>PATH</code>. Use the package script wrapper: <code>pnpm start -- &lt;subcommand&gt;</code> (which runs <code>node scripts/run-node.mjs</code>).</p>
+          <div class="alert warn">
+            <span class="alert-icon">⚠</span>
+            <span class="alert-text"><strong>Do not run</strong> <code>docker run … openclaw gateway</code> in this image — Docker will look for <code>/app/openclaw</code> and fail with <code>MODULE_NOT_FOUND</code>.</span>
+          </div>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">6</div>
+        <div class="step-body">
+          <div class="step-title">First-time configuration + persistent home directory</div>
+          <p>OpenClaw stores config under the container user’s home (e.g. <code>~/.openclaw</code>). Mount a named volume to <code>/home/sandboxuser</code> so setup survives container restarts. Run <strong>setup with the same volume</strong> you will use for the gateway.</p>
+          <pre><code>docker run -it \
+  -v openclaw_data:/home/sandboxuser \
+  --dns 8.8.8.8 --dns 1.1.1.1 \
+  openclaw-sandbox pnpm start -- setup</code></pre>
+          <p>Then start the gateway (default gateway port in logs is typically <strong>18789</strong>; publish it to the Mac):</p>
+          <pre><code>docker run -it \
+  -p 18789:18789 \
+  -v openclaw_data:/home/sandboxuser \
+  --dns 8.8.8.8 --dns 1.1.1.1 \
+  openclaw-sandbox pnpm start -- gateway</code></pre>
+          <p>If you must bring the gateway up before interactive setup, the CLI may accept <code>--allow-unconfigured</code> or you can set <code>gateway.mode=local</code> via <code>pnpm start -- config set …</code> — prefer the guided <code>setup</code> flow when possible.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">7</div>
+        <div class="step-body">
+          <div class="step-title">DNS on Docker Desktop (macOS)</div>
+          <p>If you see <code>getaddrinfo ENOTFOUND registry.npmjs.org</code> when pnpm tries to fetch tools at runtime, pass public DNS servers as shown above, or set DNS to <code>8.8.8.8</code> / <code>1.1.1.1</code> under Docker Desktop → Settings → Network, then restart Docker.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">8</div>
+        <div class="step-body">
+          <div class="step-title">Control UI (dashboard) and auth</div>
+          <p>With the gateway running, open another terminal and print a dashboard URL that includes the token fragment:</p>
+          <pre><code>docker run -it \
+  -v openclaw_data:/home/sandboxuser \
+  --dns 8.8.8.8 --dns 1.1.1.1 \
+  openclaw-sandbox pnpm start -- dashboard</code></pre>
+          <p>Open the printed <code>http://127.0.0.1:18789/#token=…</code> (or <code>localhost</code>) in your Mac browser. Prefer that URL over manually guessing the token — repeated failed logins can trip rate limits (<code>too many failed authentication attempts</code>).</p>
+          <p>If the gateway reported <code>unauthorized: gateway token missing</code> when using a remote URL, supply the token your deployment expects (for self-hosted images, the token is written to config when the gateway starts).</p>
+        </div>
+      </div>
+    </div>
+
+    <h4>Optional: stricter container runtime flags</h4>
+    <p>For extra isolation when you are experimenting with untrusted workloads, you can combine the image with Docker security options. Read-only rootfs and strict caps can break first-boot UI builds unless you add appropriate tmpfs mounts; tune flags to your threat model.</p>
+    <pre><code>docker run -it \
+  --memory="512m" --cpus="1.0" --pids-limit=100 \
+  --cap-drop=ALL --security-opt no-new-privileges \
+  -p 18789:18789 \
+  -v openclaw_data:/home/sandboxuser \
+  --dns 8.8.8.8 --dns 1.1.1.1 \
+  openclaw-sandbox pnpm start -- gateway</code></pre>
+
+    <div class="insight">
+      <strong>Summary:</strong> Use Node 22+, copy the repo in from the host, install with pnpm, run subcommands via <code>pnpm start --</code>, persist <code>/home/sandboxuser</code> with a volume, publish <code>18789</code>, fix Docker Desktop DNS if needed, and use the tokenized dashboard URL from <code>pnpm start -- dashboard</code>.
     </div>
   </div>
 
